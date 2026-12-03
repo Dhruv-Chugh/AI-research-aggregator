@@ -293,3 +293,36 @@ def test_run_news_aggregation_streamlined_function(sample_aggregation_data):
         assert res.total_items == 3
         assert res.db_synced is True
         mock_run.assert_called_once()
+
+
+def test_aggregation_runner_uses_db_sources_over_stale_file(db_session):
+    """Ensure AggregationRunner loads live PostgreSQL YouTube channels & lab toggles when seeded."""
+    repo = NewsRepository(db_session)
+    repo.sources.upsert(
+        name="DB Channel",
+        source_type="youtube",
+        url="https://www.youtube.com/channel/UCbfYPyITQ-7l4upoX8nvctg",
+        channel_id="UCbfYPyITQ-7l4upoX8nvctg",
+        is_active=True,
+    )
+    repo.sources.upsert(
+        name="Muted DB Channel",
+        source_type="youtube",
+        url="https://www.youtube.com/channel/UCKZozRVHRYsYHGEyNKuhhdA",
+        channel_id="UCKZozRVHRYsYHGEyNKuhhdA",
+        is_active=False,
+    )
+    repo.sources.upsert(
+        name="OpenAI",
+        source_type="openai",
+        url="https://openai.com/news/",
+        is_active=False,
+    )
+    db_session.commit()
+
+    runner = AggregationRunner(db_repo=repo)
+    resolved = runner._resolve_runtime_sources()
+    active_yt = resolved.get_active_youtube_channels()
+    assert len(active_yt) == 1
+    assert active_yt[0].channel_id == "UCbfYPyITQ-7l4upoX8nvctg"
+    assert resolved.openai.is_active is False

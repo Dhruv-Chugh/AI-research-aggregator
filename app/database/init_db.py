@@ -22,36 +22,48 @@ logging.basicConfig(
 )
 
 
-def seed_initial_data(engine: Engine) -> None:
-    """Seed default sources from config/sources.json and default subscriber."""
+def seed_initial_data(engine: Engine, force_sources: bool = False) -> None:
+    """Seed default sources from config/sources.json and default subscriber.
+
+    When ``force_sources`` is False (server startup), existing database-managed
+    YouTube channels and lab toggles are preserved across container restarts.
+    """
+    from sqlalchemy import select
+
     from app.config import get_sources_config
+    from app.database.models import Source
     from app.database.repository import NewsRepository
 
     session_maker = get_session_factory(engine)
     with session_maker() as session:
         repo = NewsRepository(session=session)
 
-        # 1. Load config/sources.json
+        # 1. Load config/sources.json (non-destructively unless force_sources=True)
         try:
             cfg = get_sources_config()
-            logger.info("Seeding sources from config/sources.json...")
+            has_existing_yt = (
+                session.execute(select(Source.id).where(Source.source_type == "youtube")).first() is not None
+            )
 
-            # YouTube channels
-            for ch in cfg.youtube_channels:
-                src, created = repo.sources.upsert(
-                    name=ch.name,
-                    source_type="youtube",
-                    url=str(ch.url),
-                    feed_url=ch.feed_url,
-                    channel_id=ch.channel_id,
-                    handle=ch.handle,
-                    is_active=ch.is_active,
-                )
-                action = "Added" if created else "Updated"
-                logger.info("%s YouTube source: %s (%s)", action, src.name, src.channel_id)
+            if force_sources or not has_existing_yt:
+                logger.info("Seeding YouTube sources from config/sources.json...")
+                for ch in cfg.youtube_channels:
+                    src, created = repo.sources.upsert(
+                        name=ch.name,
+                        source_type="youtube",
+                        url=str(ch.url),
+                        feed_url=ch.feed_url,
+                        channel_id=ch.channel_id,
+                        handle=ch.handle,
+                        is_active=ch.is_active,
+                    )
+                    action = "Added" if created else "Updated"
+                    logger.info("%s YouTube source: %s (%s)", action, src.name, src.channel_id)
+            else:
+                logger.info("Preserving existing DB-managed YouTube channels (force_sources=False).")
 
             # OpenAI
-            if cfg.openai:
+            if cfg.openai and (force_sources or repo.sources.get_by_name("OpenAI") is None):
                 src, created = repo.sources.upsert(
                     name="OpenAI",
                     source_type="openai",
@@ -63,7 +75,7 @@ def seed_initial_data(engine: Engine) -> None:
                 logger.info("%s OpenAI source (%s)", action, src.feed_url)
 
             # Anthropic
-            if cfg.anthropic:
+            if cfg.anthropic and (force_sources or repo.sources.get_by_name("Anthropic") is None):
                 src, created = repo.sources.upsert(
                     name="Anthropic",
                     source_type="anthropic",
@@ -143,7 +155,7 @@ def create_tables(
     logger.info("✅ Successfully created all database tables!")
 
     if seed_defaults:
-        seed_initial_data(eng)
+        seed_initial_data(eng, force_sources=True)
 
 
 # Clean alias

@@ -122,6 +122,23 @@ def test_resolve_channel_id_from_handle(youtube_service):
         assert mock_get.call_count == 1
 
 
+def test_resolve_channel_id_jina_fallback(youtube_service):
+    """Handles should fall back to r.jina.ai if direct YouTube HTML lacks channel metadata."""
+    blocked_resp = MagicMock()
+    blocked_resp.text = "<html><title>Before you continue to YouTube</title></html>"
+    blocked_resp.raise_for_status = MagicMock()
+
+    reader_resp = MagicMock()
+    reader_resp.text = "Channel link: https://www.youtube.com/channel/UCbfYPyITQ-7l4upoX8nvctg"
+    reader_resp.raise_for_status = MagicMock()
+
+    with patch.object(youtube_service.client, "get", side_effect=[blocked_resp, reader_resp]) as mock_get:
+        resolved = youtube_service.resolve_channel_id("@TwoMinutePapers")
+        assert resolved == "UCbfYPyITQ-7l4upoX8nvctg"
+        assert mock_get.call_count == 2
+        assert "r.jina.ai" in mock_get.call_args_list[1].args[0]
+
+
 def test_add_channel_dict(youtube_service):
     """Channels can be easily added as simple name + id dictionaries or ChannelConfig."""
     config = youtube_service.add_channel({"name": "Custom Channel", "id": "UCKZozRVHRYsYHGEyNKuhhdA"})

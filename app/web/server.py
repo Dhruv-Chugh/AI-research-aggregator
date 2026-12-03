@@ -72,6 +72,19 @@ DEFAULT_PLACEHOLDER_EMAIL = "subscriber@example.com"
 DEFAULT_PLACEHOLDER_NAME = "AI Research Subscriber"
 
 
+def _is_author_only_cloud_mode() -> bool:
+    """Return True on cloud deployments locked to the author's verified email address."""
+    explicit = os.getenv("AUTHOR_ONLY_PORTAL", "").strip().lower()
+    if explicit in ("true", "1", "yes"):
+        return True
+    if explicit in ("false", "0", "no"):
+        return False
+    return (
+        os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes")
+        or os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+    )
+
+
 def _should_mask_public_pii() -> bool:
     """Return True in Render cloud deployments (or when MASK_PUBLIC_PII=true) to redact PII."""
     explicit = os.getenv("MASK_PUBLIC_PII", "").strip().lower()
@@ -79,7 +92,7 @@ def _should_mask_public_pii() -> bool:
         return True
     if explicit in ("false", "0", "no"):
         return False
-    return os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes")
+    return _is_author_only_cloud_mode()
 
 
 def _mask_email(email: str) -> str:
@@ -162,7 +175,7 @@ def auto_init_database() -> bool:
         if check_connection():
             logger.info("PostgreSQL database detected. Running schema migrations and seeding...")
             create_tables(engine)
-            seed_initial_data(engine)
+            seed_initial_data(engine, force_sources=False)
 
             # Ensure subscriber preferences from config are synced to PostgreSQL on startup
             pref = load_local_preferences()
@@ -272,7 +285,7 @@ def get_db_status_and_subscriber() -> tuple[bool, Dict[str, Any], int, Optional[
             latest_str = latest_dt.isoformat() if latest_dt else None
 
             pref = load_local_preferences()
-            sub_email = pref.get("email", DEFAULT_SUBSCRIBER["email"])
+            sub_email = (pref.get("email") or DEFAULT_SUBSCRIBER["email"]).strip().lower()
             sub_stmt = select(Subscriber).where(Subscriber.email == sub_email)
             subscriber = session.execute(sub_stmt).scalar_one_or_none()
 
@@ -315,6 +328,12 @@ def sync_subscriber_to_db(prefs: Dict[str, Any]) -> bool:
             stmt = select(Subscriber).where(Subscriber.email == email)
             subscriber = session.execute(stmt).scalar_one_or_none()
             incoming_name = (prefs.get("name") or "").strip()
+
+            if _is_author_only_cloud_mode():
+                # Keep only the author's verified inbox active in cloud deployments
+                others = session.execute(select(Subscriber).where(Subscriber.email != email)).scalars().all()
+                for other in others:
+                    other.is_active = False
 
             if subscriber:
                 if incoming_name and (incoming_name != DEFAULT_PLACEHOLDER_NAME or not subscriber.name):
@@ -448,28 +467,29 @@ async def serve_form_ui():
 
 # --- API Routes ---
 
-@app.get("/api/config")
-async def get_full_configuration():
-    """Retrieve full configuration: monitored channels, lab feeds, and subscriber preferences."""
-    sources_cfg = get_sources_config(DEFAULT_SOURCES_PATH)
-    db_connected, subscriber_data, article_count, last_scraped = get_db_status_and_subscriber()
+def _read_sources_snapshot_from_db(
+    sources_cfg: SourcesConfig,
+) -> tuple[Optional[List[Dict[str, Any]]], bool, bool]:
+    """Load YouTube channels and lab toggles from PostgreSQL when seeded."""
+    openai_active = sources_cfg.openai.is_active
+    anthropic_active = sources_cfg.anthropic.is_active
+    try:
+        from app.database import check_connection, get_db_session
+        from app.database.models import Source
+        from sqlalchemy import select
 
-    # When DB is connected, use it as the authoritative source for YouTube channels
-    # so that channels added via the UI persist across container restarts.
-    if db_connected:
-        try:
-            from app.database import get_db_session
-            from app.database.models import Source
-            from sqlalchemy import select
+        if not check_connection():
+            return None, openai_active, anthropic_active
 
-            with get_db_session() as session:
-                stmt = select(Source).where(
-                    Source.source_type == "youtube",
-                    Source.is_active.is_not(None),
-                )
-                db_sources = session.execute(stmt).scalars().all()
-                if db_sources:
-                    active_yt = [
+        with get_db_session() as session:
+            all_sources = list(session.execute(select(Source).order_by(Source.id.asc())).scalars().all())
+            if not all_sources:
+                return None, openai_active, anthropic_active
+
+            yt_channels: List[Dict[str, Any]] = []
+            for s in all_sources:
+                if s.source_type == "youtube":
+                    yt_channels.append(
                         {
                             "name": s.name,
                             "channel_id": s.channel_id or "",
@@ -478,16 +498,34 @@ async def get_full_configuration():
                             "feed_url": s.feed_url or "",
                             "is_active": s.is_active if s.is_active is not None else True,
                         }
-                        for s in db_sources
-                    ]
-                else:
-                    # DB connected but no channel rows yet — fall back to file config
-                    active_yt = [c.model_dump() for c in sources_cfg.youtube_channels]
-        except Exception as db_err:
-            logger.debug("DB channel read fallback: %s", db_err)
-            active_yt = [c.model_dump() for c in sources_cfg.youtube_channels]
-    else:
-        active_yt = [c.model_dump() for c in sources_cfg.youtube_channels]
+                    )
+                elif s.source_type == "openai":
+                    openai_active = bool(s.is_active)
+                elif s.source_type == "anthropic":
+                    anthropic_active = bool(s.is_active)
+
+            return yt_channels, openai_active, anthropic_active
+    except Exception as db_err:
+        logger.debug("DB sources read fallback: %s", db_err)
+        return None, openai_active, anthropic_active
+
+
+@app.get("/api/config")
+async def get_full_configuration():
+    """Retrieve full configuration: monitored channels, lab feeds, and subscriber preferences."""
+    sources_cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+    db_connected, subscriber_data, article_count, last_scraped = get_db_status_and_subscriber()
+    author_only_mode = _is_author_only_cloud_mode()
+
+    db_yt, openai_active, anthropic_active = (
+        _read_sources_snapshot_from_db(sources_cfg) if db_connected else (None, sources_cfg.openai.is_active, sources_cfg.anthropic.is_active)
+    )
+    active_yt = db_yt if db_yt is not None else [c.model_dump() for c in sources_cfg.youtube_channels]
+
+    openai_dump = sources_cfg.openai.model_dump()
+    openai_dump["is_active"] = openai_active
+    anthropic_dump = sources_cfg.anthropic.model_dump()
+    anthropic_dump["is_active"] = anthropic_active
 
     response_subscriber = dict(subscriber_data)
     if _should_mask_public_pii():
@@ -498,14 +536,15 @@ async def get_full_configuration():
         "status": "success",
         "system": {
             "db_connected": db_connected,
+            "author_only_mode": author_only_mode,
             "total_articles": article_count,
             "last_scraped_at": last_scraped,
             "server_time": datetime.now(timezone.utc).isoformat(),
         },
         "sources": {
             "youtube_channels": active_yt,
-            "openai": sources_cfg.openai.model_dump(),
-            "anthropic": sources_cfg.anthropic.model_dump(),
+            "openai": openai_dump,
+            "anthropic": anthropic_dump,
         },
         "subscriber": response_subscriber,
     }
@@ -518,12 +557,18 @@ async def save_configuration(payload: UpdatePreferencesRequest):
     existing = load_local_preferences()
 
     submitted_email = (prefs.get("email") or "").strip()
-    if not submitted_email or "*" in submitted_email:
-        prefs["email"] = existing.get("email", DEFAULT_PLACEHOLDER_EMAIL)
-
     submitted_name = (prefs.get("name") or "").strip()
-    if not submitted_name:
-        prefs["name"] = existing.get("name", DEFAULT_PLACEHOLDER_NAME)
+
+    if _is_author_only_cloud_mode():
+        # Author-only cloud deployments remain locked to the server's configured owner identity
+        prefs["email"] = existing.get("email", DEFAULT_PLACEHOLDER_EMAIL)
+        if not submitted_name:
+            prefs["name"] = existing.get("name", DEFAULT_PLACEHOLDER_NAME)
+    else:
+        if not submitted_email or "*" in submitted_email:
+            prefs["email"] = existing.get("email", DEFAULT_PLACEHOLDER_EMAIL)
+        if not submitted_name:
+            prefs["name"] = existing.get("name", DEFAULT_PLACEHOLDER_NAME)
 
     save_local_preferences(prefs)
     db_synced = sync_subscriber_to_db(prefs)
@@ -545,10 +590,12 @@ async def save_configuration(payload: UpdatePreferencesRequest):
 async def list_channels():
     """List all monitored YouTube channels."""
     cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+    db_yt, _, _ = _read_sources_snapshot_from_db(cfg)
+    channels = db_yt if db_yt is not None else [c.model_dump() for c in cfg.youtube_channels]
     return {
         "status": "success",
-        "count": len(cfg.youtube_channels),
-        "channels": [c.model_dump() for c in cfg.youtube_channels],
+        "count": len(channels),
+        "channels": channels,
     }
 
 
@@ -565,27 +612,29 @@ async def add_new_channel(payload: AddChannelRequest):
         logger.warning("Channel resolution failed for '%s': %s", raw_ident, e)
         raise HTTPException(
             status_code=400,
-            detail=f"Unable to resolve YouTube channel '{raw_ident}'. Ensure handle, URL, or Channel ID is valid.",
+            detail=f"Unable to resolve YouTube channel '{raw_ident}'. Try a 24-char UC... Channel ID, @handle, or full channel URL.",
         )
 
-    cfg = get_sources_config(DEFAULT_SOURCES_PATH)
-    added = cfg.add_youtube_channel(resolved)
-    if not added:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Channel '{resolved.name}' ({resolved.channel_id}) is already being monitored.",
-        )
-
-    cfg.save_to_file(DEFAULT_SOURCES_PATH)
-    logger.info("Saved new channel '%s' to %s", resolved.name, DEFAULT_SOURCES_PATH)
-
-    # Sync to DB if connected
+    db_handled = False
     try:
         from app.database import check_connection, get_db_session
+        from app.database.models import Source
         from app.database.repository import NewsRepository
+        from sqlalchemy import select
 
         if check_connection():
             with get_db_session() as session:
+                existing_db = session.execute(
+                    select(Source).where(
+                        Source.source_type == "youtube",
+                        Source.channel_id == resolved.channel_id,
+                    )
+                ).scalar_one_or_none()
+                if existing_db is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Channel '{existing_db.name}' ({resolved.channel_id}) is already being monitored.",
+                    )
                 repo = NewsRepository(session)
                 repo.sources.upsert(
                     name=resolved.name,
@@ -597,8 +646,23 @@ async def add_new_channel(payload: AddChannelRequest):
                     is_active=resolved.is_active,
                 )
                 session.commit()
+                db_handled = True
+    except HTTPException:
+        raise
     except Exception as e:
         logger.debug("Database channel sync note: %s", e)
+
+    cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+    added_to_file = cfg.add_youtube_channel(resolved)
+    if not db_handled and not added_to_file:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Channel '{resolved.name}' ({resolved.channel_id}) is already being monitored.",
+        )
+
+    if added_to_file:
+        cfg.save_to_file(DEFAULT_SOURCES_PATH)
+        logger.info("Saved new channel '%s' to %s", resolved.name, DEFAULT_SOURCES_PATH)
 
     return {
         "status": "success",
@@ -609,7 +673,7 @@ async def add_new_channel(payload: AddChannelRequest):
 
 @app.delete("/api/channels/{channel_id}")
 async def delete_channel(channel_id: str):
-    """Remove a YouTube channel from the monitored list."""
+    """Remove a YouTube channel from the monitored list and PostgreSQL."""
     target_id = channel_id.strip()
     cfg = get_sources_config(DEFAULT_SOURCES_PATH)
     removed_from_cfg = cfg.remove_youtube_channel(target_id)
@@ -617,7 +681,7 @@ async def delete_channel(channel_id: str):
         cfg.save_to_file(DEFAULT_SOURCES_PATH)
         logger.info("Removed channel '%s' from %s", target_id, DEFAULT_SOURCES_PATH)
 
-    # Sync DB if connected
+    # Sync DB if connected (permanently delete row so it stays removed on reload)
     db_removed = False
     try:
         from app.database import check_connection, get_db_session
@@ -627,11 +691,13 @@ async def delete_channel(channel_id: str):
         if check_connection():
             with get_db_session() as session:
                 stmt = select(Source).where(
-                    (Source.channel_id == target_id) | (Source.channel_id.ilike(target_id))
+                    Source.source_type == "youtube",
+                    (Source.channel_id.ilike(target_id)) | (Source.handle.ilike(target_id)),
                 )
-                source = session.execute(stmt).scalar_one_or_none()
-                if source:
-                    source.is_active = False
+                matches = session.execute(stmt).scalars().all()
+                if matches:
+                    for source in matches:
+                        session.delete(source)
                     session.commit()
                     db_removed = True
     except Exception as e:
@@ -673,11 +739,13 @@ async def toggle_channel_state(channel_id: str, payload: ToggleChannelRequest):
         if check_connection():
             with get_db_session() as session:
                 stmt = select(Source).where(
-                    (Source.channel_id == channel_id) | (Source.channel_id.ilike(channel_id))
+                    Source.source_type == "youtube",
+                    (Source.channel_id.ilike(channel_id.strip())) | (Source.handle.ilike(channel_id.strip())),
                 )
-                source = session.execute(stmt).scalar_one_or_none()
-                if source:
-                    source.is_active = payload.is_active
+                matches = session.execute(stmt).scalars().all()
+                if matches:
+                    for source in matches:
+                        source.is_active = payload.is_active
                     session.commit()
                     db_updated = True
     except Exception as e:

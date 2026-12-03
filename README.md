@@ -7,10 +7,14 @@
 [![PostgreSQL 16](https://img.shields.io/badge/postgresql-16-336791.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Package Manager: uv](https://img.shields.io/badge/managed%20by-uv-DE5FE9.svg?logo=astral&logoColor=white)](https://github.com/astral-sh/uv)
 [![LLM: Gemini 3.5 / 3 Flash & OpenAI](https://img.shields.io/badge/LLM-Gemini%20%7C%20OpenAI-4285F4.svg?logo=google&logoColor=white)](https://aistudio.google.com/)
-[![Tests: 122 Passed](https://img.shields.io/badge/tests-122%20passed-success.svg?logo=pytest&logoColor=white)](https://docs.pytest.org/)
+[![Render: Live Web Portal](https://img.shields.io/badge/Render-Live%20Portal-46E3B7.svg?logo=render&logoColor=white)](https://ai-research-aggregator.onrender.com/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 *An autonomous multi-agent pipeline that scrapes frontier AI lab feeds and technical YouTube video transcripts, stores structured literature in PostgreSQL, synthesizes deep technical digests with Gemini / OpenAI, ranks research against each subscriber's profile, and delivers responsive IEEE-styled HTML emails with attached A4 PDF compendiums.*
+
+> **Live Web Portal (Author-Only Cloud Edition):** **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)**
+>
+> *This live Render deployment is operated exclusively for the **Author's personal use** (Resend's free `onboarding@resend.dev` sender does not allow sending to external domains without a custom domain, and Render's Free Tier pauses 24-hour background timers after 15 minutes of inactivity — click **Run Pipeline Now** in the portal to trigger an on-demand briefing). Want to receive briefings at your own email? Clone the [`main`](https://github.com/Dhruv-Chugh/AI-research-aggregator/tree/main) branch locally using Gmail SMTP.*
 
 </div>
 
@@ -20,15 +24,16 @@
 
 This repository maintains two dedicated, production-hardened branches for different runtime environments:
 
-| Feature / Aspect | `main` Branch (Local Computer Pipeline) | `deployment-part-2` Branch (Render Cloud Deployment) |
+| Feature / Aspect | `main` Branch (Local Computer Pipeline) | `deployment-part-2` Branch (Author-Only Render Cloud) |
 |:---|:---|:---|
-| **Designed For** | Running full end-to-end briefings directly from your local workstation | Zero-maintenance cloud hosting & 24-hour scheduling on Render |
-| **Primary Email Transport** | Gmail SMTP TLS with automatic port failover (`587` STARTTLS -> `465` SSL) | Resend HTTPS API (`443`) primary (avoids cloud outbound SMTP blocks) |
-| **Backup Email Transport** | Automatic Resend HTTPS API (`443`) fallback if all SMTP ports are blocked and `RESEND_API_KEY` is set | Automatic Gmail SMTP (`587`/`465`) fallback if `RESEND_API_KEY` is unset |
-| **One-Command Dispatch** | `uv run python scripts/manual_send.py --full` & `--preflight` | Portal UI **Trigger Pipeline Now** button + 24h APScheduler |
+| **Designed For** | Running full end-to-end briefings locally for **any recipient** | **Author-only personal cloud portal** hosted on Render Free Tier |
+| **Live URL** | Runs locally on `http://127.0.0.1:8000`–`8010` | **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)** |
+| **Primary Email Transport** | Gmail SMTP TLS with automatic port failover (`587` STARTTLS -> `465` SSL) | Resend HTTPS API (`443`) via `onboarding@resend.dev` (Author inbox only) |
+| **Backup Email Transport** | Automatic Resend HTTPS API (`443`) fallback if all SMTP ports are blocked | Automatic Gmail SMTP (`587`/`465`) fallback if `RESEND_API_KEY` is unset |
+| **Execution Mode** | `uv run python scripts/manual_send.py --full --email <address>` | Click **Run Pipeline Now** in the live portal (sleeps when idle on Free Tier) |
 | **Infrastructure Config** | Docker PostgreSQL (`docker-compose.yml`) + local `.env` | Managed Render Blueprint (`render.yaml`: Docker Web Service + PostgreSQL 16) |
-| **Web Portal Security** | Auto-selects free local port (`8000`–`8010`) | Automatically redacts subscriber PII on public `GET /api/config` (`RENDER=true`) |
-| **YouTube Cloud Blocking Mitigation** | Runs from residential/local IP directly | Supports optional `YOUTUBE_PROXY` env var for datacenter IPs |
+| **Web Portal Privacy** | Editable recipient & local port auto-selection (`8000`–`8010`) | Author-Only locked & masked PII (`RENDER=true`) + DB-backed YouTube management |
+| **YouTube Cloud Blocking Mitigation** | Runs from residential/local IP directly + `r.jina.ai` fallback | `r.jina.ai` `@handle` resolver fallback + optional `YOUTUBE_PROXY` env var |
 
 ---
 
@@ -92,41 +97,47 @@ Managed via SQLAlchemy 2.0 on PostgreSQL 16 (with `init_db` auto-creating schema
 
 ---
 
-## 1. Cloud Deployment & Receiving Email on Render (`deployment-part-2` branch)
+## 1. Author-Only Cloud Portal on Render (`deployment-part-2` branch)
+
+**Live Front-End Portal:** **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)**
 
 Render deployments track the `deployment-part-2` branch using [`render.yaml`](render.yaml), which provisions a **Docker Web Service** (`ai-research-aggregator`) + **Managed PostgreSQL 16** (`ai-news-db`) and routes live email over HTTPS via **Resend** (because free cloud hosts block outbound SMTP ports `587`/`465`).
 
-### Deployment Setup Steps
+> [!IMPORTANT]
+> **Personal / Author-Only Cloud Scope:**
+> - **Single Verified Recipient Only:** Because Resend's free testing sender (`onboarding@resend.dev`) only permits delivery to the registered Resend account owner without verifying a paid custom domain, this hosted Render instance is **strictly personalized for the Author's inbox** (`RECIPIENT_EMAIL` is locked in Render Environment and redacted in the UI).
+> - **Render Free Tier (No 24-Hour Auto-Send):** Because this service runs on **Render's Free Tier**, the web container automatically spins down (sleeps) after **15 minutes of inactivity**, pausing internal background timers. Therefore, **24-hour automated delivery is not active** in the free cloud tier — whenever the Author wants a fresh email briefing, they simply open the live portal and click **Run Pipeline Now**.
+> - **For Other Users:** If you want to receive briefings at **your own email address** (or send to friends), clone the **`main`** branch and run locally with Gmail SMTP (Section 2 below), or fork & deploy `deployment-part-2` under your own Render + Resend accounts.
+
+### How to Trigger & Receive an Email on Render
+
+1. Open the live front-end portal: **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)** *(if the container was asleep on Render Free Tier, wait ~30–50 seconds for cold-start wake-up)*.
+2. Customize your monitored YouTube channels (`@handle`, URL, or `UC...` Channel ID), domain topics, ranking directives, or lookback window, and click **Save Preferences** (persisted directly in Managed PostgreSQL 16).
+3. Scroll to the **Briefing Delivery & Classification Thresholds** card and click **Run Pipeline Now** every time you want an email generated and delivered immediately.
+4. Monitor Render **Logs** to confirm end-to-end execution:
+   ```text
+   Sending briefing via Resend HTTP API ...
+   Live email successfully sent via Resend (id=...) to: <RECIPIENT_EMAIL> with attachment Daily_AI_Briefing_YYYY-MM-DD.pdf
+   ```
+
+### Deployment Environment Variables (For Self-Hosting Your Own Fork)
 
 1. In your [Render Dashboard](https://dashboard.render.com/), click **New +** -> **Blueprint**.
-2. Connect repository `https://github.com/Dhruv-Chugh/AI-research-aggregator` and select branch **`deployment-part-2`**.
+2. Connect your fork and select branch **`deployment-part-2`**.
 3. Set the required secret Environment Variables in Render **Environment** (all marked `sync: false` in `render.yaml` so zero secrets or personal emails live in Git):
 
 | Env Key | Required? | Purpose |
 |:---|:---|:---|
 | `GEMINI_API_KEY` | **Yes** | Google AI Studio key for digest synthesis & ranking |
 | `RESEND_API_KEY` | **Yes** | Resend HTTPS API key for cloud email delivery (`443`) |
-| `RECIPIENT_EMAIL` | **Yes** | Destination email address receiving daily briefings |
-| `SUBSCRIBER_NAME` | **Yes** | Subscriber display name shown in greeting & PDF cover |
+| `RECIPIENT_EMAIL` | **Yes** | Author/Owner email address matching your Resend account |
+| `SUBSCRIBER_NAME` | **Yes** | Author display name shown in greeting & PDF cover |
 | `RESEND_FROM_EMAIL` | Preset | Defaults to `The AI Dispatch <onboarding@resend.dev>` |
 | `GEMINI_MODEL` | Preset | Primary model (`gemini-3.5-flash`) |
 | `GEMINI_FALLBACK_MODELS` | Preset | Comma-separated fallbacks (`gemini-3-flash-preview,gemini-3.5-flash-lite`) |
 | `YOUTUBE_PROXY` | Optional | HTTP/HTTPS proxy URL if cloud datacenter IP hits YouTube transcript limits |
 | `OPENAI_API_KEY` | Optional | Secondary LLM provider fallback |
 | `SMTP_USER` / `SMTP_PASSWORD` | Optional | Fallback SMTP credentials if `RESEND_API_KEY` is removed |
-
-> **Resend Sandbox Note (`onboarding@resend.dev`):** Resend's default testing sender (`onboarding@resend.dev`) only delivers emails to the email address registered on your Resend account. To email arbitrary addresses, verify your custom domain inside Resend and update `RESEND_FROM_EMAIL`.
-
-### How to Trigger & Receive an Email from Render
-
-1. Wait for Render logs to print `Your service is live` and `Started 24-hour background scheduler daemon`.
-2. Open your live Render URL (`https://<your-service>.onrender.com`). *(In cloud deployments where `RENDER=true`, subscriber email and name are automatically masked on `GET /api/config` while keeping your saved target intact when updating preferences.)*
-3. Scroll to the bottom control bar and click **Trigger Pipeline Now** (or wait for the 24-hour APScheduler timer).
-4. Monitor Render **Logs** to confirm end-to-end execution:
-   ```text
-   Sending briefing via Resend HTTP API ...
-   Live email successfully sent via Resend (id=...) to: <RECIPIENT_EMAIL> with attachment Daily_AI_Briefing_YYYY-MM-DD.pdf
-   ```
 
 ---
 
