@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -45,11 +45,9 @@ from app.config import (
     DEFAULT_LOOKBACK_HOURS,
     DEFAULT_SOURCES_PATH,
     SourcesConfig,
-    add_channel,
     get_sources_config,
     resolve_channel_info,
 )
-from app.models.youtube import ChannelConfig
 
 logger = logging.getLogger("ai_news.web")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
