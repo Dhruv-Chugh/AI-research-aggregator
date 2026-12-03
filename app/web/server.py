@@ -173,7 +173,7 @@ def auto_init_database() -> bool:
         if check_connection():
             logger.info("PostgreSQL database detected. Running schema migrations and seeding...")
             create_tables(engine)
-            seed_initial_data(engine, force_sources=False)
+            seed_initial_data(engine, force_sources=_is_author_only_cloud_mode())
 
             # Ensure subscriber preferences from config are synced to PostgreSQL on startup
             pref = load_local_preferences()
@@ -650,17 +650,18 @@ async def add_new_channel(payload: AddChannelRequest):
     except Exception as e:
         logger.debug("Database channel sync note: %s", e)
 
-    cfg = get_sources_config(DEFAULT_SOURCES_PATH)
-    added_to_file = cfg.add_youtube_channel(resolved)
-    if not db_handled and not added_to_file:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Channel '{resolved.name}' ({resolved.channel_id}) is already being monitored.",
-        )
+    if not (db_handled and _is_author_only_cloud_mode()):
+        cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+        added_to_file = cfg.add_youtube_channel(resolved)
+        if not db_handled and not added_to_file:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Channel '{resolved.name}' ({resolved.channel_id}) is already being monitored.",
+            )
 
-    if added_to_file:
-        cfg.save_to_file(DEFAULT_SOURCES_PATH)
-        logger.info("Saved new channel '%s' to %s", resolved.name, DEFAULT_SOURCES_PATH)
+        if added_to_file:
+            cfg.save_to_file(DEFAULT_SOURCES_PATH)
+            logger.info("Saved new channel '%s' to %s", resolved.name, DEFAULT_SOURCES_PATH)
 
     return {
         "status": "success",
@@ -673,13 +674,15 @@ async def add_new_channel(payload: AddChannelRequest):
 async def delete_channel(channel_id: str):
     """Remove a YouTube channel from the monitored list and PostgreSQL."""
     target_id = channel_id.strip()
-    cfg = get_sources_config(DEFAULT_SOURCES_PATH)
-    removed_from_cfg = cfg.remove_youtube_channel(target_id)
-    if removed_from_cfg:
-        cfg.save_to_file(DEFAULT_SOURCES_PATH)
-        logger.info("Removed channel '%s' from %s", target_id, DEFAULT_SOURCES_PATH)
+    removed_from_cfg = False
+    if not _is_author_only_cloud_mode():
+        cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+        removed_from_cfg = cfg.remove_youtube_channel(target_id)
+        if removed_from_cfg:
+            cfg.save_to_file(DEFAULT_SOURCES_PATH)
+            logger.info("Removed channel '%s' from %s", target_id, DEFAULT_SOURCES_PATH)
 
-    # Sync DB if connected (permanently delete row so it stays removed on reload)
+    # Sync DB if connected (permanently delete row for this session)
     db_removed = False
     try:
         from app.database import check_connection, get_db_session
@@ -715,17 +718,17 @@ async def delete_channel(channel_id: str):
 async def toggle_channel_state(channel_id: str, payload: ToggleChannelRequest):
     """Toggle a YouTube channel active/inactive without deleting it."""
     target_id = channel_id.strip().lower()
-    cfg = get_sources_config(DEFAULT_SOURCES_PATH)
     found_in_cfg = False
+    if not _is_author_only_cloud_mode():
+        cfg = get_sources_config(DEFAULT_SOURCES_PATH)
+        for c in cfg.youtube_channels:
+            if c.channel_id.lower() == target_id or (c.handle and c.handle.lower() == target_id):
+                c.is_active = payload.is_active
+                found_in_cfg = True
+                break
 
-    for c in cfg.youtube_channels:
-        if c.channel_id.lower() == target_id or (c.handle and c.handle.lower() == target_id):
-            c.is_active = payload.is_active
-            found_in_cfg = True
-            break
-
-    if found_in_cfg:
-        cfg.save_to_file(DEFAULT_SOURCES_PATH)
+        if found_in_cfg:
+            cfg.save_to_file(DEFAULT_SOURCES_PATH)
 
     # Sync DB
     db_updated = False

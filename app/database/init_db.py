@@ -47,6 +47,7 @@ def seed_initial_data(engine: Engine, force_sources: bool = False) -> None:
 
             if force_sources or not has_existing_yt:
                 logger.info("Seeding YouTube sources from config/sources.json...")
+                configured_cids = {ch.channel_id for ch in cfg.youtube_channels}
                 for ch in cfg.youtube_channels:
                     src, created = repo.sources.upsert(
                         name=ch.name,
@@ -59,6 +60,16 @@ def seed_initial_data(engine: Engine, force_sources: bool = False) -> None:
                     )
                     action = "Added" if created else "Updated"
                     logger.info("%s YouTube source: %s (%s)", action, src.name, src.channel_id)
+
+                if force_sources:
+                    # Remove session-only UI channels not present in config/sources.json on reset/restart
+                    extra_yt = session.execute(
+                        select(Source).where(Source.source_type == "youtube")
+                    ).scalars().all()
+                    for row in extra_yt:
+                        if row.channel_id not in configured_cids:
+                            logger.info("Removing non-config YouTube channel '%s' (%s) on reset.", row.name, row.channel_id)
+                            session.delete(row)
             else:
                 logger.info("Preserving existing DB-managed YouTube channels (force_sources=False).")
 

@@ -14,7 +14,7 @@
 
 > **Live Web Portal (Author-Only Cloud Edition):** **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)**
 >
-> *This live Render deployment is operated exclusively for the **Author's personal use** (Resend's free `onboarding@resend.dev` sender does not allow sending to external domains without a custom domain, and Render's Free Tier pauses 24-hour background timers after 15 minutes of inactivity — click **Run Pipeline Now** in the portal to trigger an on-demand briefing). Want to receive briefings at your own email? Clone the [`main`](https://github.com/Dhruv-Chugh/AI-research-aggregator/tree/main) branch locally using Gmail SMTP.*
+> *This live Render deployment is operated exclusively for the **Author's personal use** (Resend's free `onboarding@resend.dev` sender does not allow sending to external domains without a custom domain). Because this runs on **Render's Free Tier**, **only `Run Pipeline Now` works** — you will **not** receive automated emails after 24 hours since the server sleeps after 15 minutes of inactivity. Also, any YouTube channel added or changed via the frontend applies **for that running instance only** and resets back to [`config/sources.json`](config/sources.json) when Render restarts.*
 
 </div>
 
@@ -30,9 +30,9 @@ This repository maintains two dedicated, production-hardened branches for differ
 | **Live URL** | Runs locally on `http://127.0.0.1:8000`–`8010` | **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)** |
 | **Primary Email Transport** | Gmail SMTP TLS with automatic port failover (`587` STARTTLS -> `465` SSL) | Resend HTTPS API (`443`) via `onboarding@resend.dev` (Author inbox only) |
 | **Backup Email Transport** | Automatic Resend HTTPS API (`443`) fallback if all SMTP ports are blocked | Automatic Gmail SMTP (`587`/`465`) fallback if `RESEND_API_KEY` is unset |
-| **Execution Mode** | `uv run python scripts/manual_send.py --full --email <address>` | Click **Run Pipeline Now** in the live portal (sleeps when idle on Free Tier) |
+| **Execution Mode** | `uv run python scripts/manual_send.py --full --email <address>` | **Only `Run Pipeline Now` works** (no 24h auto-emails on Render Free Tier) |
 | **Infrastructure Config** | Docker PostgreSQL (`docker-compose.yml`) + local `.env` | Managed Render Blueprint (`render.yaml`: Docker Web Service + PostgreSQL 16) |
-| **Web Portal Privacy** | Editable recipient & local port auto-selection (`8000`–`8010`) | Author-Only locked & masked PII (`RENDER=true`) + DB-backed YouTube management |
+| **Web Portal Privacy** | Editable recipient & local port auto-selection (`8000`–`8010`) | Author-Only locked & masked PII (`RENDER=true`) + session-only YT UI edits |
 | **YouTube Cloud Blocking Mitigation** | Runs from residential/local IP directly + `r.jina.ai` fallback | `r.jina.ai` `@handle` resolver fallback + optional `YOUTUBE_PROXY` env var |
 
 ---
@@ -103,15 +103,16 @@ Managed via SQLAlchemy 2.0 on PostgreSQL 16 (with `init_db` auto-creating schema
 
 Render deployments track the `deployment-part-2` branch using [`render.yaml`](render.yaml), which provisions a **Docker Web Service** (`ai-research-aggregator`) + **Managed PostgreSQL 16** (`ai-news-db`) and routes live email over HTTPS via **Resend** (because free cloud hosts block outbound SMTP ports `587`/`465`).
 
-### How the Hosted Frontend Works & Why It Is Restricted to the Author
+### How the Hosted Frontend Works & Free Tier Limitations
 
 1. **Resend Domainless Sandbox Constraint (`onboarding@resend.dev`):** Resend's free testing sender (`onboarding@resend.dev`) enforces a strict domain security gate: emails can **only** be sent to the single email address registered on the Author's Resend account unless a paid custom domain is verified (`403 Forbidden` for any other recipient).
 2. **Author-Only Cloud Mode (`system.author_only_mode = true`):**
    - When `RENDER=true` or `ENVIRONMENT=production`, `GET /api/config` masks the configured email (`u***@domain.com`) and omits `name` so public visitors cannot scrape private PII.
    - The frontend ([`app/web/templates/index.html`](app/web/templates/index.html)) displays the **Author-Only Cloud Edition** badge/notice and locks `#subEmail` and `#subName`.
-   - `POST /api/config` keeps email identity locked to the server's `RECIPIENT_EMAIL` while persisting edits to **Role, Expertise Level, Technical Interests, Ranking Directives, Lookback Window, Max Featured Per Source, Lab Toggles, and Monitored YouTube Channels** directly inside Managed PostgreSQL 16.
+   - `POST /api/config` keeps email identity locked to the server's `RECIPIENT_EMAIL` while updating **Role, Expertise Level, Technical Interests, Ranking Directives, Lookback Window, Max Featured Per Source, and Lab Toggles**.
    - `sync_subscriber_to_db()` keeps only the Author's row `is_active = True` in `subscribers`.
-3. **Render Free Tier Sleep Behavior (No 24-Hour Auto-Send):** Render Free Web Services automatically spin down after **15 minutes of inactivity**, pausing internal background timers. Therefore, **24-hour automated background delivery is not active** on Render Free Tier — whenever the Author wants a briefing, they open the portal, wait ~30–50 seconds for cold-start wake-up if idle, and click **Run Pipeline Now**.
+3. **Only `Run Pipeline Now` Works (No Automated 24-Hour Email):** Because this service runs on **Render's Free Tier**, the web container automatically spins down (sleeps) after **15 minutes of inactivity**, pausing internal background schedulers. **You will NOT receive any automated email after 24 hours** — only clicking **Run Pipeline Now** in the live portal triggers scraping, summarization, ranking, PDF generation, and email delivery.
+4. **YouTube Channels Added via Frontend Are Session-Only (Reset to `config/sources.json` on Restart):** Any YouTube channel added, toggled, or removed through the live web portal applies **only to that active running instance** (it does **not** permanently modify [`config/sources.json`](config/sources.json) in GitHub). When Render sleeps and restarts, the startup initializer (`seed_initial_data(..., force_sources=True)`) resets monitored YouTube channels back to **only the channels defined in [`config/sources.json`](config/sources.json)**. To add a YouTube channel permanently on Render, edit [`config/sources.json`](config/sources.json) and push to `deployment-part-2`.
 
 ### Step-by-Step Guide: Publish Your Own Instance on Render
 

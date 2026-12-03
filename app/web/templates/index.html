@@ -759,6 +759,9 @@
         <div class="input-helper" id="addChannelHelper">
           Enter just <strong>one</strong> of: a YouTube handle (e.g. <code>@TwoMinutePapers</code>), a full channel URL, or a 24-character Channel ID (<code>UC...</code>). Channels are stored in PostgreSQL and automatically sync across sessions.
         </div>
+        <div id="channelSessionNotice" style="display:none; margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #fef7e0; border: 1px solid #fde293; color: #7c4a03; font-size: 12px; line-height: 1.45;">
+          <strong>Session-Only on Render Free Tier:</strong> YouTube channels added or changed here apply to this active running instance only. When Render sleeps and restarts, monitored channels reset to match <code>config/sources.json</code>.
+        </div>
       </div>
     </div>
 
@@ -887,7 +890,7 @@
           <span style="font-size: 13px; color: var(--text-secondary); flex: 1; min-width: 240px;">
             Manually trigger ingestion, analytical summarization, two-tier ranking, and IEEE briefing delivery right now.
             <span id="freeTierTriggerHint" style="display:none; margin-top: 6px; color: #7c4a03; font-size: 12px;">
-              Render Free Tier sleeps after 15 minutes of inactivity (24h background scheduling is paused while asleep) &mdash; click <strong>Run Pipeline Now</strong> whenever you want an email immediately.
+              <strong>Render Free Tier Notice:</strong> Only clicking <strong>Run Pipeline Now</strong> works &mdash; you will <strong>not</strong> receive automatic 24-hour emails because Render Free Tier sleeps after 15 minutes of inactivity and pauses background timers.
             </span>
           </span>
           <button type="button" class="btn btn-secondary" id="triggerPipelineBtn" style="border-color: var(--primary); color: var(--primary); font-weight: 500;">
@@ -971,6 +974,7 @@
       document.getElementById("authorOnlyBadge").style.display = isAuthorCloud ? "inline-flex" : "none";
       document.getElementById("authorOnlyNotice").style.display = isAuthorCloud ? "block" : "none";
       document.getElementById("subEmailHelper").style.display = isAuthorCloud ? "block" : "none";
+      document.getElementById("channelSessionNotice").style.display = isAuthorCloud ? "block" : "none";
       document.getElementById("freeTierTriggerHint").style.display = isAuthorCloud ? "block" : "none";
       document.getElementById("schedulerStatusText").textContent = isAuthorCloud
         ? "Render Free Tier: On-Demand Trigger"

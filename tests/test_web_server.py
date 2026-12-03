@@ -452,3 +452,78 @@ def test_db_backed_youtube_channel_lifecycle(tmp_path, monkeypatch):
 
     Base.metadata.drop_all(bind=engine)
     engine.dispose()
+
+
+def test_cloud_restart_resets_channels_to_sources_json(tmp_path, monkeypatch):
+    """Verify cloud mode UI edits apply for the active session and reset to sources.json on restart."""
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.database.models import Base
+    from app.database.init_db import seed_initial_data
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    SessionMaker = sessionmaker(bind=engine, expire_on_commit=False)
+
+    @contextmanager
+    def _mock_db_session():
+        sess = SessionMaker()
+        try:
+            yield sess
+        finally:
+            sess.close()
+
+    test_sources_path = tmp_path / "cloud_sources.json"
+    SourcesConfig(
+        youtube_channels=[
+            ChannelConfig(
+                name="Think School",
+                channel_id="UCKZozRVHRYsYHGEyNKuhhdA",
+                handle="@thinkschool",
+                url="https://www.youtube.com/@thinkschool",
+                is_active=True,
+            )
+        ]
+    ).save_to_file(test_sources_path)
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setattr("app.web.server.DEFAULT_SOURCES_PATH", test_sources_path)
+    monkeypatch.setattr("app.config.DEFAULT_SOURCES_PATH", test_sources_path)
+    monkeypatch.setattr("app.database.check_connection", lambda: True)
+    monkeypatch.setattr("app.database.get_db_session", _mock_db_session)
+    monkeypatch.setattr("app.web.server.get_db_status_and_subscriber", lambda: (True, load_local_preferences(), 0, None))
+    monkeypatch.setattr(
+        "app.web.server.resolve_channel_info",
+        lambda ident, name=None: ChannelConfig(
+            name="Two Minute Papers",
+            channel_id="UCbfYPyITQ-7l4upoX8nvctg",
+            handle="@TwoMinutePapers",
+            url="https://www.youtube.com/@TwoMinutePapers",
+            is_active=True,
+        ),
+    )
+
+    with patch("app.config.get_sources_config", side_effect=lambda *a, **kw: SourcesConfig.load_from_file(test_sources_path)):
+        seed_initial_data(engine, force_sources=True)
+
+        async def _test():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Session-only add & toggle work immediately in active cloud instance
+                assert (await client.post("/api/channels", json={"identifier": "@TwoMinutePapers"})).status_code == 200
+                assert (await client.patch("/api/channels/UCKZozRVHRYsYHGEyNKuhhdA/toggle", json={"is_active": False})).status_code == 200
+                assert len((await client.get("/api/config")).json()["sources"]["youtube_channels"]) == 2
+
+                # 2. Container restart (force_sources=True) resets back to sources.json defaults
+                seed_initial_data(engine, force_sources=True)
+                yt_reset = (await client.get("/api/config")).json()["sources"]["youtube_channels"]
+                assert len(yt_reset) == 1
+                assert yt_reset[0]["channel_id"] == "UCKZozRVHRYsYHGEyNKuhhdA"
+                assert yt_reset[0]["is_active"] is True
+
+        _run_async(_test())
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
