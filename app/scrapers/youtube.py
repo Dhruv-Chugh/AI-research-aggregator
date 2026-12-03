@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
@@ -59,6 +60,24 @@ class ChannelResolver:
         """Register a known mapping into the resolver cache."""
         self._cache[identifier.strip().lower()] = channel_id
 
+    @staticmethod
+    def _extract_channel_id_from_text(text: str) -> Optional[str]:
+        """Extract a 24-character YouTube UC... channel ID from HTML or markdown text."""
+        if not text:
+            return None
+        patterns = [
+            r'<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})"',
+            r'"externalId":"(UC[a-zA-Z0-9_-]{22})"',
+            r'itemprop="channelId" content="(UC[a-zA-Z0-9_-]{22})"',
+            r'"browseId":"(UC[a-zA-Z0-9_-]{22})"',
+            r'youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})',
+        ]
+        for pat in patterns:
+            found = re.search(pat, text)
+            if found:
+                return found.group(1)
+        return None
+
     def resolve(self, identifier: str) -> str:
         """Resolve a raw channel string (ID, @handle, or URL) into a validated 24-character Channel ID."""
         cleaned = identifier.strip()
@@ -87,23 +106,28 @@ class ChannelResolver:
             logger.info("Resolving channel handle via webpage: %s", url)
             response = self.client.get(url)
             response.raise_for_status()
-
-            patterns = [
-                r'<link rel="canonical" href="https://www.youtube.com/channel/(UC[a-zA-Z0-9_-]{22})"',
-                r'"externalId":"(UC[a-zA-Z0-9_-]{22})"',
-                r'itemprop="channelId" content="(UC[a-zA-Z0-9_-]{22})"',
-                r'"browseId":"(UC[a-zA-Z0-9_-]{22})"',
-            ]
-            for pat in patterns:
-                found = re.search(pat, response.text)
-                if found:
-                    cid = found.group(1)
-                    self._cache[cleaned.lower()] = cid
-                    logger.info("Resolved %s -> %s", cleaned, cid)
-                    return cid
-
+            cid = self._extract_channel_id_from_text(response.text)
+            if cid:
+                self._cache[cleaned.lower()] = cid
+                logger.info("Resolved %s -> %s", cleaned, cid)
+                return cid
         except Exception as e:
-            logger.warning("Failed to resolve channel handle '%s': %s", identifier, e)
+            logger.warning("Direct handle resolution failed for '%s': %s", identifier, e)
+
+        # 5. Anti-bot / datacenter IP fallback via Jina Reader
+        if os.getenv("YOUTUBE_READER_FALLBACK", "true").lower() in ("true", "1", "yes"):
+            reader_url = f"https://r.jina.ai/{url}"
+            try:
+                logger.info("Falling back to r.jina.ai for channel handle resolution: %s", reader_url)
+                reader_resp = self.client.get(reader_url)
+                reader_resp.raise_for_status()
+                cid = self._extract_channel_id_from_text(reader_resp.text)
+                if cid:
+                    self._cache[cleaned.lower()] = cid
+                    logger.info("Resolved %s via r.jina.ai -> %s", cleaned, cid)
+                    return cid
+            except Exception as e:
+                logger.warning("r.jina.ai fallback failed for channel '%s': %s", identifier, e)
 
         raise ValueError(f"Could not resolve a valid YouTube Channel ID from: '{identifier}'")
 

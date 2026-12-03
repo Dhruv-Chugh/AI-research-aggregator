@@ -334,3 +334,133 @@ def test_public_pii_masking_in_cloud_mode(tmp_path, monkeypatch):
             assert saved["lookback_hours"] == 48
 
     _run_async(_test())
+
+
+def test_author_only_cloud_mode_locks_recipient(tmp_path, monkeypatch):
+    """Verify RENDER=true enables author_only_mode and prevents external email overrides."""
+    test_prefs_path = tmp_path / "author_prefs.json"
+    test_prefs_path.write_text(
+        json.dumps({"email": "author@example.com", "name": "Author User"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.web.server.PREFERENCES_PATH", test_prefs_path)
+    monkeypatch.setattr("app.web.server.sync_subscriber_to_db", lambda prefs: False)
+    monkeypatch.setattr(
+        "app.web.server.get_db_status_and_subscriber",
+        lambda: (False, load_local_preferences(), 0, None),
+    )
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("RECIPIENT_EMAIL", "author@example.com")
+    monkeypatch.setenv("SUBSCRIBER_NAME", "Author User")
+
+    async def _test():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            get_resp = await client.get("/api/config")
+            assert get_resp.status_code == 200
+            body = get_resp.json()
+            assert body["system"]["author_only_mode"] is True
+            assert body["subscriber"]["email"] == "a***@example.com"
+
+            post_resp = await client.post(
+                "/api/config",
+                json={"email": "other.friend@example.com", "name": "Other Friend", "is_active": True, "lookback_hours": 72},
+            )
+            assert post_resp.status_code == 200
+            saved = json.loads(test_prefs_path.read_text(encoding="utf-8"))
+            assert saved["email"] == "author@example.com"
+            assert saved["lookback_hours"] == 72
+
+    _run_async(_test())
+
+
+def test_db_backed_youtube_channel_lifecycle(tmp_path, monkeypatch):
+    """Verify DB-backed channel add, toggle, delete, and non-destructive restart seeding."""
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.database.models import Base, Source
+    from app.database.init_db import seed_initial_data
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    SessionMaker = sessionmaker(bind=engine, expire_on_commit=False)
+
+    @contextmanager
+    def _mock_db_session():
+        sess = SessionMaker()
+        try:
+            yield sess
+        finally:
+            sess.close()
+
+    test_sources_path = tmp_path / "db_sources.json"
+    SourcesConfig(
+        youtube_channels=[
+            ChannelConfig(
+                name="Think School",
+                channel_id="UCKZozRVHRYsYHGEyNKuhhdA",
+                handle="@thinkschool",
+                url="https://www.youtube.com/@thinkschool",
+                is_active=True,
+            )
+        ]
+    ).save_to_file(test_sources_path)
+
+    monkeypatch.setattr("app.web.server.DEFAULT_SOURCES_PATH", test_sources_path)
+    monkeypatch.setattr("app.config.DEFAULT_SOURCES_PATH", test_sources_path)
+    monkeypatch.setattr("app.database.check_connection", lambda: True)
+    monkeypatch.setattr("app.database.get_db_session", _mock_db_session)
+    monkeypatch.setattr("app.web.server.get_db_status_and_subscriber", lambda: (True, load_local_preferences(), 0, None))
+    monkeypatch.setattr(
+        "app.web.server.resolve_channel_info",
+        lambda ident, name=None: ChannelConfig(
+            name="Two Minute Papers",
+            channel_id="UCbfYPyITQ-7l4upoX8nvctg",
+            handle="@TwoMinutePapers",
+            url="https://www.youtube.com/@TwoMinutePapers",
+            is_active=True,
+        ),
+    )
+
+    with patch("app.config.get_sources_config", side_effect=lambda *a, **kw: SourcesConfig.load_from_file(test_sources_path)):
+        seed_initial_data(engine, force_sources=False)
+
+        async def _test():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Add channel
+                add_r = await client.post("/api/channels", json={"identifier": "@TwoMinutePapers"})
+                assert add_r.status_code == 200
+
+                # 2. Both /api/channels and /api/config reflect DB
+                list_r = await client.get("/api/channels")
+                assert list_r.status_code == 200
+                assert list_r.json()["count"] == 2
+
+                # 3. Mute Think School via toggle
+                tog_r = await client.patch("/api/channels/UCKZozRVHRYsYHGEyNKuhhdA/toggle", json={"is_active": False})
+                assert tog_r.status_code == 200
+
+                # 4. Permanently delete Two Minute Papers
+                del_r = await client.delete("/api/channels/UCbfYPyITQ-7l4upoX8nvctg")
+                assert del_r.status_code == 200
+
+                cfg_r = await client.get("/api/config")
+                yt = cfg_r.json()["sources"]["youtube_channels"]
+                assert len(yt) == 1
+                assert yt[0]["channel_id"] == "UCKZozRVHRYsYHGEyNKuhhdA"
+                assert yt[0]["is_active"] is False
+
+                # 5. Restart seeding with force_sources=False must preserve UI edits
+                seed_initial_data(engine, force_sources=False)
+                cfg_after = await client.get("/api/config")
+                yt_after = cfg_after.json()["sources"]["youtube_channels"]
+                assert len(yt_after) == 1
+                assert yt_after[0]["is_active"] is False
+
+        _run_async(_test())
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()

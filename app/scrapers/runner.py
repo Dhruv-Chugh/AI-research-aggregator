@@ -36,7 +36,7 @@ from app.database.repository import NewsRepository
 from app.database.session import check_connection
 from app.models.anthropic import AnthropicArticle
 from app.models.openai import OpenAIArticle, OpenAIFilterCriteria
-from app.models.youtube import FilterCriteria, YouTubeVideo
+from app.models.youtube import ChannelConfig, FilterCriteria, YouTubeVideo
 from app.scrapers.anthropic import AnthropicScraperService
 from app.scrapers.openai import OpenAIScraperService
 from app.scrapers.youtube import YouTubeService
@@ -134,8 +134,61 @@ class AggregationRunner:
         sources_config: Optional[SourcesConfig] = None,
         db_repo: Optional[NewsRepository] = None,
     ) -> None:
+        self._explicit_sources_config = sources_config is not None
         self.sources_config = sources_config or get_sources_config()
         self.db_repo = db_repo
+
+    def _resolve_runtime_sources(self, repo: Optional[NewsRepository] = None) -> SourcesConfig:
+        """Prefer live PostgreSQL sources when seeded so UI channel/lab edits persist across restarts."""
+        if self._explicit_sources_config:
+            return self.sources_config
+
+        active_repo = repo or self.db_repo
+        try:
+            from sqlalchemy import select
+            from app.database.models import Source
+
+            def _load_from_session(sess: Any) -> Optional[SourcesConfig]:
+                rows = list(sess.execute(select(Source)).scalars().all())
+                if not rows:
+                    return None
+                yt_channels: List[ChannelConfig] = []
+                openai_cfg = self.sources_config.openai.model_copy()
+                anthropic_cfg = self.sources_config.anthropic.model_copy()
+                for row in rows:
+                    if row.source_type == "youtube" and row.channel_id:
+                        yt_channels.append(
+                            ChannelConfig(
+                                name=row.name,
+                                channel_id=row.channel_id,
+                                handle=row.handle or None,
+                                url=row.url or f"https://www.youtube.com/channel/{row.channel_id}",
+                                is_active=bool(row.is_active),
+                            )
+                        )
+                    elif row.source_type == "openai":
+                        openai_cfg.is_active = bool(row.is_active)
+                    elif row.source_type == "anthropic":
+                        anthropic_cfg.is_active = bool(row.is_active)
+                return SourcesConfig(
+                    youtube_channels=yt_channels,
+                    openai=openai_cfg,
+                    anthropic=anthropic_cfg,
+                )
+
+            if active_repo is not None:
+                loaded = _load_from_session(active_repo.session)
+                if loaded is not None:
+                    return loaded
+            elif check_connection():
+                with NewsRepository() as managed_repo:
+                    loaded = _load_from_session(managed_repo.session)
+                    if loaded is not None:
+                        return loaded
+        except Exception as e:
+            logger.debug("Using file-based sources fallback: %s", e)
+
+        return self.sources_config
 
     def __enter__(self) -> AggregationRunner:
         return self
@@ -227,8 +280,10 @@ class AggregationRunner:
         include_anthropic: bool,
         fetch_transcripts: bool,
         fetch_full_content: bool,
+        runtime_sources: Optional[SourcesConfig] = None,
     ) -> tuple[List[YouTubeVideo], List[OpenAIArticle], List[AnthropicArticle], List[str]]:
         """Execute enabled source scrapers for the specified lookback window."""
+        cfg = runtime_sources or self._resolve_runtime_sources()
         videos: List[YouTubeVideo] = []
         openai_articles: List[OpenAIArticle] = []
         anthropic_articles: List[AnthropicArticle] = []
@@ -236,9 +291,9 @@ class AggregationRunner:
 
         # 1. YouTube Channels (excluding Shorts)
         if include_youtube:
-            channels = self.sources_config.get_active_youtube_channels()
+            channels = cfg.get_active_youtube_channels()
             if not channels:
-                warnings.append("YouTube: No active channels found in config/sources.json")
+                warnings.append("YouTube: No active channels configured in database or config/sources.json")
             else:
                 try:
                     logger.info("Scraping %d active YouTube channel(s) (Shorts excluded)...", len(channels))
@@ -251,10 +306,10 @@ class AggregationRunner:
                     warnings.append(msg)
 
         # 2. OpenAI News & Research
-        if include_openai and self.sources_config.openai.is_active:
+        if include_openai and cfg.openai.is_active:
             try:
                 logger.info("Scraping OpenAI RSS feed...")
-                with OpenAIScraperService(feed_url=self.sources_config.openai.rss_url) as oai:
+                with OpenAIScraperService(feed_url=cfg.openai.rss_url) as oai:
                     crit = OpenAIFilterCriteria(hours_back=actual_hours)
                     openai_articles = oai.get_recent_articles(criteria=crit, fetch_full_content=fetch_full_content)
             except Exception as e:
@@ -263,10 +318,10 @@ class AggregationRunner:
                 warnings.append(msg)
 
         # 3. Anthropic News, Engineering & Research
-        if include_anthropic and self.sources_config.anthropic.is_active:
+        if include_anthropic and cfg.anthropic.is_active:
             try:
                 logger.info("Scraping Anthropic RSS feeds...")
-                with AnthropicScraperService(feeds=self.sources_config.anthropic.feeds) as ant:
+                with AnthropicScraperService(feeds=cfg.anthropic.feeds) as ant:
                     anthropic_articles = ant.get_articles(hours_back=actual_hours, fetch_full_content=fetch_full_content)
             except Exception as e:
                 msg = f"Anthropic aggregation failed: {e}"
@@ -304,6 +359,8 @@ class AggregationRunner:
             else None
         )
 
+        runtime_sources = self._resolve_runtime_sources(repo=db_repo)
+
         videos, openai_articles, anthropic_articles, warnings = self._scrape_sources(
             actual_hours=actual_hours,
             include_youtube=include_youtube,
@@ -311,6 +368,7 @@ class AggregationRunner:
             include_anthropic=include_anthropic,
             fetch_transcripts=fetch_transcripts,
             fetch_full_content=fetch_full_content,
+            runtime_sources=runtime_sources,
         )
 
         # Automatically widen quiet short windows (<=48h) to 7 days when requested by end-to-end pipelines
@@ -329,6 +387,7 @@ class AggregationRunner:
                     include_anthropic=include_anthropic,
                     fetch_transcripts=fetch_transcripts,
                     fetch_full_content=fetch_full_content,
+                    runtime_sources=runtime_sources,
                 )
                 warnings.extend(expanded_warnings)
 

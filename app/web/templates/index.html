@@ -648,6 +648,10 @@
           <span class="dot" style="background:#1a73e8;"></span>
           <span id="schedulerStatusText">24h Scheduler: Active</span>
         </span>
+        <span id="authorOnlyBadge" class="status-badge" style="display:none; background:#fef7e0; color:#b06000; border-color:#fde293;">
+          <span class="dot" style="background:#b06000;"></span>
+          <span>Author-Only Cloud Edition</span>
+        </span>
         <span class="status-badge" style="background:#e8eaed; color:#3c4043;">
           IEEE Transactions Profile: Axiom Dispatch
         </span>
@@ -671,9 +675,14 @@
         Identifies the recipient for daily IEEE technical digest dispatches and PDF attachments.
       </div>
 
+      <div id="authorOnlyNotice" style="display:none; padding: 12px 14px; margin-bottom: 16px; border-radius: 6px; background: #fef7e0; border: 1px solid #fde293; color: #7c4a03; font-size: 13px; line-height: 1.5;">
+        <strong>Author-Only Cloud Deployment:</strong> This live Render portal is configured exclusively for the Author's inbox (Resend's sandbox sender cannot deliver to external domains). To receive briefings at your own email, clone the <code>main</code> branch locally with Gmail SMTP.
+      </div>
+
       <div class="form-group">
         <label class="field-label" for="subEmail">Recipient Email Address</label>
         <input type="email" id="subEmail" class="text-input" placeholder="e.g. subscriber@domain.com">
+        <div class="input-helper" id="subEmailHelper" style="display:none;">Locked to the Author's verified inbox via Render Environment variables.</div>
       </div>
 
       <div class="form-group">
@@ -748,7 +757,7 @@
           </button>
         </div>
         <div class="input-helper" id="addChannelHelper">
-          Enter just <strong>one</strong> of: a YouTube handle (e.g. <code>@TwoMinutePapers</code>), a full channel URL, or a 24-character Channel ID &mdash; you do not need all three. The channel name and metadata are resolved automatically.
+          Enter just <strong>one</strong> of: a YouTube handle (e.g. <code>@TwoMinutePapers</code>), a full channel URL, or a 24-character Channel ID (<code>UC...</code>). Channels are stored in PostgreSQL and automatically sync across sessions.
         </div>
       </div>
     </div>
@@ -877,10 +886,13 @@
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
           <span style="font-size: 13px; color: var(--text-secondary); flex: 1; min-width: 240px;">
             Manually trigger ingestion, analytical summarization, two-tier ranking, and IEEE briefing delivery right now.
+            <span id="freeTierTriggerHint" style="display:none; margin-top: 6px; color: #7c4a03; font-size: 12px;">
+              Render Free Tier sleeps after 15 minutes of inactivity (24h background scheduling is paused while asleep) &mdash; click <strong>Run Pipeline Now</strong> whenever you want an email immediately.
+            </span>
           </span>
           <button type="button" class="btn btn-secondary" id="triggerPipelineBtn" style="border-color: var(--primary); color: var(--primary); font-weight: 500;">
             <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg>
-            Run 24h Pipeline Now
+            Run Pipeline Now
           </button>
         </div>
       </div>
@@ -954,21 +966,46 @@
         dbText.textContent = "Local File Storage Mode (PostgreSQL Offline)";
       }
 
+      // Author-only / Render Free Tier state
+      const isAuthorCloud = Boolean(system.author_only_mode);
+      document.getElementById("authorOnlyBadge").style.display = isAuthorCloud ? "inline-flex" : "none";
+      document.getElementById("authorOnlyNotice").style.display = isAuthorCloud ? "block" : "none";
+      document.getElementById("subEmailHelper").style.display = isAuthorCloud ? "block" : "none";
+      document.getElementById("freeTierTriggerHint").style.display = isAuthorCloud ? "block" : "none";
+      document.getElementById("schedulerStatusText").textContent = isAuthorCloud
+        ? "Render Free Tier: On-Demand Trigger"
+        : "24h Scheduler: Active";
+
       // Stats
       const activeChannels = (sources.youtube_channels || []).filter(c => c.is_active).length;
       document.getElementById("statsLabel").textContent =
         `Active Channels: ${activeChannels}/${sources.youtube_channels.length} | Ingested Articles: ${system.total_articles || 0}`;
       document.getElementById("channelCountLabel").textContent =
-        `${sources.youtube_channels.length} Channels Tracked`;
+        `${activeChannels}/${sources.youtube_channels.length} Active`;
 
-      // Subscriber inputs (keep placeholders clean if server masks or uses sample address)
+      // Subscriber inputs (locked in author-only cloud mode; editable locally)
+      const emailInput = document.getElementById("subEmail");
+      const nameInput = document.getElementById("subName");
       let rawEmail = (subscriber.email || "").trim();
       if (rawEmail === "subscriber@example.com" || rawEmail.includes("*")) rawEmail = "";
-      document.getElementById("subEmail").value = rawEmail;
-
       let rawName = (subscriber.name || "").trim();
       if (rawName === "AI Research Subscriber") rawName = "";
-      document.getElementById("subName").value = rawName;
+
+      if (isAuthorCloud) {
+        emailInput.disabled = true;
+        emailInput.value = "";
+        emailInput.placeholder = "Author-Only Verified Inbox (Configured via Render Environment)";
+        nameInput.disabled = true;
+        nameInput.value = "";
+        nameInput.placeholder = "Author Profile (Configured via Render Environment)";
+      } else {
+        emailInput.disabled = false;
+        emailInput.value = rawEmail;
+        emailInput.placeholder = "e.g. subscriber@domain.com";
+        nameInput.disabled = false;
+        nameInput.value = rawName;
+        nameInput.placeholder = "e.g. Alex Rivers / Research Engineer";
+      }
       document.getElementById("subRole").value = subscriber.bio_or_role || "";
 
       // Expertise Level
@@ -1024,11 +1061,13 @@
         return;
       }
 
-      document.getElementById("channelCountLabel").textContent = `${cleanList.length} Channels Tracked`;
+      const activeCount = cleanList.filter(c => c.is_active).length;
+      document.getElementById("channelCountLabel").textContent = `${activeCount}/${cleanList.length} Active`;
 
       cleanList.forEach(ch => {
         const item = document.createElement("div");
         item.className = "channel-item" + (ch.is_active ? "" : " inactive");
+        const safeUrl = escapeHtml(ch.url || (ch.channel_id ? `https://www.youtube.com/channel/${ch.channel_id}` : "#"));
 
         item.innerHTML = `
           <div class="channel-item-left">
@@ -1039,23 +1078,28 @@
               <div class="channel-name">${escapeHtml(ch.name)}</div>
               <div class="channel-submeta">
                 <span class="channel-badge">${escapeHtml(ch.handle || ch.channel_id)}</span>
-                <span>ID: ${escapeHtml(ch.channel_id.substring(0, 10))}...</span>
+                <span>ID: ${escapeHtml((ch.channel_id || "").substring(0, 12))}...</span>
               </div>
             </div>
           </div>
           <div class="channel-actions">
-            <a href="${escapeHtml(ch.url)}" target="_blank" class="icon-btn" title="Open YouTube Channel">
+            <a href="${safeUrl}" target="_blank" class="icon-btn" title="Open YouTube Channel">
               <svg class="svg-icon" viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
             </a>
             <label class="switch" title="Toggle Active Monitoring">
-              <input type="checkbox" ${ch.is_active ? "checked" : ""} onchange="toggleChannel('${ch.channel_id}', this.checked)">
+              <input type="checkbox" class="channel-toggle-checkbox" ${ch.is_active ? "checked" : ""}>
               <span class="slider"></span>
             </label>
-            <button type="button" class="icon-btn delete-btn" title="Remove Channel" onclick="deleteChannel('${ch.channel_id}', '${escapeHtml(ch.name)}')">
+            <button type="button" class="icon-btn delete-btn" title="Remove Channel">
               <svg class="svg-icon" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
             </button>
           </div>
         `;
+
+        const toggleInput = item.querySelector(".channel-toggle-checkbox");
+        toggleInput.addEventListener("change", (e) => toggleChannel(ch.channel_id, e.target.checked));
+        const deleteBtn = item.querySelector(".delete-btn");
+        deleteBtn.addEventListener("click", () => deleteChannel(ch.channel_id, ch.name));
 
         container.appendChild(item);
       });
