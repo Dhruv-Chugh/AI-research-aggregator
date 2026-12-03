@@ -7,14 +7,9 @@
 [![PostgreSQL 16](https://img.shields.io/badge/postgresql-16-336791.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![Package Manager: uv](https://img.shields.io/badge/managed%20by-uv-DE5FE9.svg?logo=astral&logoColor=white)](https://github.com/astral-sh/uv)
 [![LLM: Gemini 3.5 / 3 Flash & OpenAI](https://img.shields.io/badge/LLM-Gemini%20%7C%20OpenAI-4285F4.svg?logo=google&logoColor=white)](https://aistudio.google.com/)
-[![Render: Live Web Portal](https://img.shields.io/badge/Render-Live%20Portal-46E3B7.svg?logo=render&logoColor=white)](https://ai-research-aggregator.onrender.com/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 *An autonomous multi-agent pipeline that scrapes frontier AI lab feeds and technical YouTube video transcripts, stores structured literature in PostgreSQL, synthesizes deep technical digests with Gemini / OpenAI, ranks research against each subscriber's profile, and delivers responsive IEEE-styled HTML emails with attached A4 PDF compendiums.*
-
-> **Live Web Portal (Author-Only Cloud Edition):** **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)**
->
-> *The hosted Render portal (`deployment-part-2`) is operated exclusively for the **Author's personal use** (Resend's free `onboarding@resend.dev` sender does not allow sending to external domains without a custom domain, and Render's Free Tier pauses 24-hour background timers after 15 minutes of inactivity). To run the full pipeline for **your own email or any friend/colleague**, follow the **`main` branch local guide** below!*
 
 </div>
 
@@ -27,7 +22,7 @@ This repository maintains two dedicated, production-hardened branches for differ
 | Feature / Aspect | `main` Branch (Local Computer Pipeline) | `deployment-part-2` Branch (Author-Only Render Cloud) |
 |:---|:---|:---|
 | **Designed For** | Running full end-to-end briefings locally for **any recipient** | **Author-only personal cloud portal** hosted on Render Free Tier |
-| **Live URL** | Runs locally on `http://127.0.0.1:8000`–`8010` | **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)** |
+| **Access Endpoint** | Runs locally on `http://127.0.0.1:8000`–`8010` | Hosted Render Web Service (see [`deployment-part-2`](https://github.com/Dhruv-Chugh/AI-research-aggregator/tree/deployment-part-2)) |
 | **Primary Email Transport** | Gmail SMTP TLS with automatic port failover (`587` STARTTLS -> `465` SSL) | Resend HTTPS API (`443`) via `onboarding@resend.dev` (Author inbox only) |
 | **Backup Email Transport** | Automatic Resend HTTPS API (`443`) fallback if all SMTP ports are blocked and `RESEND_API_KEY` is set | Automatic Gmail SMTP (`587`/`465`) fallback if `RESEND_API_KEY` is unset |
 | **Execution Mode** | `uv run python scripts/manual_send.py --full --email <address>` | Click **Run Pipeline Now** in the live portal (sleeps when idle on Free Tier) |
@@ -303,9 +298,7 @@ uv run ai-form
 
 ## 2. Author-Only Cloud Portal on Render (`deployment-part-2` branch)
 
-**Live Front-End Portal:** **[https://ai-research-aggregator.onrender.com/](https://ai-research-aggregator.onrender.com/)**
-
-Render deployments track the `deployment-part-2` branch using [`render.yaml`](https://github.com/Dhruv-Chugh/AI-research-aggregator/blob/deployment-part-2/render.yaml), which provisions a **Docker Web Service** (`ai-research-aggregator`) + **Managed PostgreSQL 16** (`ai-news-db`) and routes live email over HTTPS via **Resend** (because free cloud hosts block outbound SMTP ports `587`/`465`).
+Render deployments track the [`deployment-part-2`](https://github.com/Dhruv-Chugh/AI-research-aggregator/tree/deployment-part-2) branch using [`render.yaml`](https://github.com/Dhruv-Chugh/AI-research-aggregator/blob/deployment-part-2/render.yaml), which provisions a **Docker Web Service** (`ai-research-aggregator`) + **Managed PostgreSQL 16** (`ai-news-db`) and routes live email over HTTPS via **Resend** (because free cloud hosts block outbound SMTP ports `587`/`465`). *(The live hosted portal URL is published in the `deployment-part-2` branch README.)*
 
 ### How the Hosted Frontend Works & Why It Is Restricted to the Author
 
