@@ -21,7 +21,6 @@ import httpx
 from app.models.youtube import (
     ChannelConfig,
     FilterCriteria,
-    VideoTranscript,
     YouTubeVideo,
 )
 from app.services.transcript_service import TranscriptService
